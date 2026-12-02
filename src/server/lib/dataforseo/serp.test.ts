@@ -5,6 +5,7 @@ vi.mock("@/server/lib/runtime-env", () => ({
 }));
 
 import {
+  fetchRankCheckSerp,
   fetchRankCheckTaskResult,
   postRankCheckTasks,
 } from "@/server/lib/dataforseo/serp";
@@ -60,7 +61,6 @@ describe("rank check task queue", () => {
       locationCode: 2840,
       languageCode: "en",
       depth: 20,
-      targetDomain: "example.com",
     });
 
     expect(
@@ -71,18 +71,13 @@ describe("rank check task queue", () => {
       ),
     ).toEqual(["https://api.dataforseo.com/v3/serp/google/organic/task_post"]);
 
-    // Every posted task asks DataForSEO to stop crawling at the target's
-    // organic listing — that is what cuts the actual crawl cost for ranking
-    // domains without false "not ranking" stops on sitelinks/PAA mentions.
-    const stopCrawl = {
-      stop_crawl_on_match: [
-        { match_value: "example.com", match_type: "with_subdomains" },
-      ],
-      find_targets_in: ["organic"],
-    };
-    expect(
-      parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1]),
-    ).toMatchObject([stopCrawl, stopCrawl, stopCrawl]);
+    // DataForSEO rejects stop_crawl_on_match for google as a charged failure,
+    // even as the SDK's default null; find_targets_in requires it.
+    const requestInit = fetchMock.mock.calls[0]?.[1];
+    expect(parseDataforseoRequestBody(requestInit)).toHaveLength(3);
+    expect(requestInit?.body).not.toMatch(
+      /stop_crawl_on_match|find_targets_in/,
+    );
     expect(result.data).toEqual([
       {
         keyword: "alpha",
@@ -173,5 +168,43 @@ describe("rank check task queue", () => {
         serpFeatures: ["organic"],
       },
     });
+  });
+});
+
+describe("live rank check", () => {
+  it("requests the full depth without google-rejected stop-crawl fields", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        status_code: 20000,
+        tasks: [
+          {
+            id: "task-a",
+            status_code: 20000,
+            cost: 0.004,
+            path: ["v3", "serp", "google", "organic", "live", "advanced"],
+            result: [{ items: [] }],
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchRankCheckSerp({
+      keyword: "alpha",
+      keywordId: "kw-1",
+      locationCode: 2840,
+      languageCode: "en",
+      device: "desktop",
+      targetDomain: "example.com",
+      depth: 40,
+    });
+
+    const requestInit = fetchMock.mock.calls[0]?.[1];
+    expect(parseDataforseoRequestBody(requestInit)).toMatchObject([
+      { depth: 40 },
+    ]);
+    expect(requestInit?.body).not.toMatch(
+      /stop_crawl_on_match|find_targets_in/,
+    );
   });
 });
